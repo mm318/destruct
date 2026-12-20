@@ -1,0 +1,242 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="destruct">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="theme-color" content="#111111">
+  <meta name="color-scheme" content="dark">
+  <title>destruct</title>
+  <style>
+    body { margin: 1rem; background: #111; color: #ddd; text-align: center; font-family: system-ui, sans-serif; }
+    [hidden] { display: none !important; }
+    #loading { margin-bottom: 1rem; }
+    #status { min-height: 1.5em; overflow-wrap: anywhere; }
+    #progress { width: min(24rem, 100%); }
+    canvas {
+      display: block; max-width: 100%; height: auto; margin: 0 auto; background: #000;
+      /* Borders and padding would offset SDL's pointer coordinates. */
+      border: 0; padding: 0; touch-action: none; user-select: none; -webkit-user-select: none;
+    }
+    #display-controls { margin: .75rem 0; }
+    #fullscreen { min-height: 44px; padding: .5rem 1rem; font: inherit; touch-action: manipulation; }
+    #fullscreen-status { margin: 0 .5rem; }
+    #fullscreen-status:empty { display: none; }
+    #output {
+      display: block; box-sizing: border-box; width: 100%; height: 200px; margin: 1rem auto 0;
+      background: #000; color: #fff; font-family: monospace;
+    }
+    body.immersive { margin: 0; overflow: hidden; background: #000; }
+    .immersive #game-frame {
+      position: fixed; inset: 0; box-sizing: border-box; height: 100vh; height: 100dvh;
+      display: flex; align-items: center; justify-content: center; background: #000;
+      padding: env(safe-area-inset-top, 0px) env(safe-area-inset-right, 0px) env(safe-area-inset-bottom, 0px) env(safe-area-inset-left, 0px);
+    }
+    .immersive #display-controls, .immersive #caption, .immersive #output { display: none; }
+    .immersive #loading:not([hidden]) { position: fixed; z-index: 1; top: 0; left: 0; right: 0; background: #111; padding: .5rem; }
+  </style>
+</head>
+<body data-isolation="required">
+  <div id="loading">
+    <div id="status" role="status">Downloading...</div>
+    <progress id="progress" aria-label="Loading progress"></progress>
+  </div>
+  <div id="game-frame">
+    <canvas id="canvas" tabindex="0"></canvas>
+  </div>
+  <div id="display-controls">
+    <button id="fullscreen" type="button">Fullscreen</button>
+    <span id="fullscreen-status" role="status"></span>
+  </div>
+  <p id="caption" hidden></p>
+  <textarea id="output" rows="8" readonly aria-label="Game output (stdout and stderr)"></textarea>
+  <template id="game-script">{{{ SCRIPT }}}</template>
+  <script>
+    var Module;
+    (() => {
+      const canvas = document.getElementById('canvas');
+      const frame = document.getElementById('game-frame');
+      const loading = document.getElementById('loading');
+      const status = document.getElementById('status');
+      const progress = document.getElementById('progress');
+      const output = document.getElementById('output');
+      const fullscreenButton = document.getElementById('fullscreen');
+      const fullscreenStatus = document.getElementById('fullscreen-status');
+      const displayMode = window.matchMedia('(display-mode: standalone), (display-mode: fullscreen)');
+      let totalDependencies = 0;
+      let ready = false;
+      let failed = false;
+
+      canvas.setAttribute('aria-label', document.title + ' game');
+
+      function writeOutput(args, error = false) {
+        const text = args.join(' ');
+        if (error) console.error(text);
+        else console.log(text);
+        output.value += text + '\n';
+        output.scrollTop = output.scrollHeight;
+      }
+
+      function setStatus(text) {
+        if (failed) return;
+        text = String(text || '');
+        const match = text.match(/^(.*?)\((\d+(?:\.\d+)?)\/(\d+(?:\.\d+)?)\)/);
+        loading.hidden = !text;
+        status.textContent = match ? match[1].trim() : text;
+        progress.hidden = ready || !text;
+        if (match && Number(match[3]) > 0) {
+          progress.max = Number(match[3]);
+          progress.value = Number(match[2]);
+        } else {
+          progress.removeAttribute('value');
+        }
+      }
+
+      function reportFailure(message, error) {
+        failed = true;
+        loading.hidden = false;
+        status.textContent = message;
+        progress.hidden = true;
+        if (error) writeOutput([error.stack || String(error)], true);
+      }
+
+      function fullscreenElement() {
+        return document.fullscreenElement || document.webkitFullscreenElement;
+      }
+
+      function fullscreenSupported() {
+        return frame.requestFullscreen ? document.fullscreenEnabled !== false :
+          !!frame.webkitRequestFullscreen && document.webkitFullscreenEnabled !== false;
+      }
+
+      function fitCanvas() {
+        if (!document.body.classList.contains('immersive')) {
+          canvas.style.width = '';
+          canvas.style.height = '';
+          return;
+        }
+        const style = getComputedStyle(frame);
+        const width = frame.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+        const height = frame.clientHeight - parseFloat(style.paddingTop) - parseFloat(style.paddingBottom);
+        const aspect = canvas.width / canvas.height;
+        if (!(aspect > 0) || !Number.isFinite(aspect)) return;
+        const fittedWidth = Math.max(0, Math.min(width, height * aspect));
+        // Fit the element itself so pointer coordinates exclude the surrounding bars.
+        canvas.style.width = fittedWidth + 'px';
+        canvas.style.height = fittedWidth / aspect + 'px';
+      }
+
+      function updatePresentation() {
+        const immersive = fullscreenElement() === frame || navigator.standalone === true || displayMode.matches;
+        document.body.classList.toggle('immersive', immersive);
+        fullscreenButton.hidden = immersive || !fullscreenSupported();
+        if (!immersive && !fullscreenSupported()) {
+          const appleTouchDevice = /iPhone|iPad|iPod/.test(navigator.userAgent) ||
+            (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+          fullscreenStatus.textContent = appleTouchDevice ?
+            'For fullscreen, use Share → Add to Home Screen, enable Open as Web App if shown, then launch the Home Screen icon.' :
+            'Fullscreen is not available in this browser.';
+        } else fullscreenStatus.textContent = '';
+        fitCanvas();
+        canvas.focus({ preventScroll: true });
+      }
+
+      function fullscreenFailed() {
+        fullscreenStatus.textContent = 'Could not enter fullscreen. Try opening the game in its own tab and tap Fullscreen again.';
+      }
+
+      fullscreenButton.addEventListener('click', async () => {
+        fullscreenStatus.textContent = '';
+        canvas.focus({ preventScroll: true });
+        fullscreenButton.disabled = true;
+        try {
+          const request = frame.requestFullscreen || frame.webkitRequestFullscreen;
+          await request.call(frame);
+        } catch {
+          fullscreenFailed();
+        } finally {
+          fullscreenButton.disabled = false;
+        }
+      });
+      document.addEventListener('fullscreenchange', updatePresentation);
+      document.addEventListener('webkitfullscreenchange', updatePresentation);
+      document.addEventListener('fullscreenerror', fullscreenFailed);
+      document.addEventListener('webkitfullscreenerror', fullscreenFailed);
+      window.addEventListener('resize', fitCanvas);
+      if (window.visualViewport) window.visualViewport.addEventListener('resize', fitCanvas);
+      if (typeof ResizeObserver !== 'undefined') new ResizeObserver(fitCanvas).observe(frame);
+      new MutationObserver(fitCanvas).observe(canvas, { attributes: true, attributeFilter: ['width', 'height'] });
+      if (displayMode.addEventListener) displayMode.addEventListener('change', updatePresentation);
+      else displayMode.addListener(updatePresentation);
+      updatePresentation();
+
+      canvas.addEventListener('pointerdown', () => canvas.focus({ preventScroll: true }));
+      canvas.addEventListener('contextmenu', event => event.preventDefault());
+      const gameKeys = ['arrowleft', 'arrowright', 'arrowup', 'arrowdown', ' ', 'tab', 'backspace', 'enter', 'escape', 'f1'];
+      canvas.addEventListener('keydown', event => {
+        if (!event.ctrlKey && !event.metaKey && !event.altKey && gameKeys.includes(event.key.toLowerCase())) event.preventDefault();
+      });
+      canvas.addEventListener('webglcontextlost', event => {
+        event.preventDefault();
+        reportFailure('Graphics context lost. Reload the page to continue.');
+      });
+      window.addEventListener('error', event => reportFailure('An error occurred. See the output below for details.', event.error || event.message));
+      window.addEventListener('unhandledrejection', event => reportFailure('An error occurred. See the output below for details.', event.reason));
+
+      Module = {
+        canvas,
+        print: (...args) => writeOutput(args),
+        printErr: (...args) => writeOutput(args, true),
+        setStatus,
+        monitorRunDependencies: left => {
+          totalDependencies = Math.max(totalDependencies, left);
+          setStatus(left ? 'Preparing... (' + (totalDependencies - left) + '/' + totalDependencies + ')' : 'Starting game...');
+        },
+        onRuntimeInitialized: () => {
+          ready = true;
+          setStatus('');
+          canvas.focus({ preventScroll: true });
+          fitCanvas();
+        },
+        onAbort: reason => reportFailure('Unable to start the game. See the output below for details.', reason)
+      };
+
+      function loadScript(url) {
+        return new Promise((resolve, reject) => {
+          const script = document.createElement('script');
+          script.src = url;
+          script.onload = resolve;
+          script.onerror = () => reject(new Error('Could not load ' + url));
+          document.body.appendChild(script);
+        });
+      }
+
+      async function startGame() {
+        if (document.body.dataset.isolation === 'required') {
+          if (!crossOriginIsolated) {
+            setStatus('Preparing browser...');
+            if (!window.isSecureContext || !('serviceWorker' in navigator)) {
+              throw new Error('This game needs cross-origin isolation. Open it on HTTPS or localhost with service workers enabled.');
+            }
+          }
+          window.coi = { doReload: () => navigator.serviceWorker.ready.then(() => location.reload()) };
+          await loadScript('coi-serviceworker.js');
+          // The service worker reloads the first visit with isolation headers.
+          if (!crossOriginIsolated) return;
+        }
+        const script = document.getElementById('game-script').content.querySelector('script');
+        if (!script || !script.src) throw new Error('The game executable is missing.');
+        if (document.body.dataset.assetLoader) {
+          await loadScript(document.body.dataset.assetLoader);
+          await window[document.body.dataset.assetGlobal].start(Module, script.src);
+        } else {
+          await loadScript(script.src);
+        }
+      }
+      startGame().catch(error => reportFailure('Unable to start the game. See the output below for details.', error));
+    })();
+  </script>
+</body>
+</html>
