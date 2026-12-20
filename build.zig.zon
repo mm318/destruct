@@ -17,11 +17,12 @@
             .path = "assets",
         },
         .sdl = .{
-            .path = "deps/sdl",
+            .url = "git+https://github.com/mm318/SDL-zig.git?ref=release-2.32.x#e5327f05de8e0fd22c9cdd3da3f9ee4e0635c893",
+            .hash = "SDL-2.32.10-fWP2UVKa1ABosF__b98p4kk9SxJ1JwO2xDx_zaCatFhX",
         },
         .emsdk = .{
-            .url = "git+https://github.com/emscripten-core/emsdk?ref=7.0.0#708dcbcc9ee23bc7d2dad44fc90db377e38b771c",
-            .hash = "N-V-__8AAFtICgCVOQFfkjwy7ir3VqTXKBIfbrfoKDuqstpy",
+            .url = "git+https://github.com/emscripten-core/emsdk?ref=7.0.5#5ae2b4675db7bf3f066f9b2c74f6e45837e2c0dd",
+            .hash = "N-V-__8AACZ2CgDELfwqMdsmNQiAWpc8UdCvPgpEyiAdiPGf",
         },
     },
 
@@ -33,7 +34,6 @@
         "build.zig",
         "build.zig.zon",
         "src",
-        "deps",
         "web_assets",
         "assets",
         "README.md",
